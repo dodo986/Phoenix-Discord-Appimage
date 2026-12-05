@@ -46,8 +46,8 @@ jobs:
       - name: Verify bundled libraries
         run: |
           ./dist/Discord-Rust-${{ matrix.arch }}.AppImage \
-            --appimage-extract 'lib/libasound.so.2' >/dev/null
-          test -e squashfs-root/lib/libasound.so.2
+            --appimage-extract 'lib/libasound.so.2*' >/dev/null
+          test -e squashfs-root/lib/libasound.so.2.0.0
           echo "Bundled libraries are present."
 
       - name: Upload artifact
