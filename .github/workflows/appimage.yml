@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # Rebuild daily so a new Phoenix release is picked up automatically.
+    - cron: "0 7 * * *"
 
 concurrency:
   group: build-${{ github.ref }}
@@ -43,7 +46,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Discord-Rust-${{ matrix.arch }}
-          path: dist/*.AppImage
+          path: dist/
           if-no-files-found: error
 
   release:
@@ -59,10 +62,22 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: Read Phoenix version
+        id: phoenix
+        run: |
+          if [ -s dist/VERSION ]; then
+            version=$(cat dist/VERSION)
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "tag=phoenix-$version" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=unknown" >> "$GITHUB_OUTPUT"
+            echo "tag=build-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: Discord Rust AppImage build ${{ github.run_number }}
+          tag_name: ${{ steps.phoenix.outputs.tag }}
+          name: Discord Rust AppImage ${{ steps.phoenix.outputs.version }}
           files: dist/*.AppImage
           generate_release_notes: true

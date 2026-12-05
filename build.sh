@@ -9,6 +9,8 @@
 #   BUNDLE        1 = bundle system libraries with quick-sharun (default),
 #                 0 = minimal AppImage that uses the host's libraries
 #   KEEP_WORK     1 = keep .work/ (AppDir and downloads) after the build
+#   UPDATE        1 = check Discord's manifest and re-patch when a new Phoenix
+#                 version is available (default), 0 = reuse the cached tree
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -19,6 +21,7 @@ OUTPUT=${OUTPUT:-./dist}
 PHOENIX_DIR=${PHOENIX_DIR:-./.work/phoenix}
 BUNDLE=${BUNDLE:-1}
 KEEP_WORK=${KEEP_WORK:-0}
+UPDATE=${UPDATE:-1}
 
 WORK="$SCRIPT_DIR/.work"
 APPDIR="$WORK/AppDir"
@@ -66,6 +69,25 @@ download() {
     fi
 }
 
+# Print the Phoenix host version Discord currently serves for linux/$PATCH_ARCH.
+latest_version() {
+    PATCH_ARCH="$PATCH_ARCH" node --input-type=module -e '
+        const url = new URL("https://updates.discord.com/distributions/phoenix/manifests/latest");
+        url.search = new URLSearchParams({
+            platform: "linux",
+            arch: process.env.PATCH_ARCH,
+            channel: "development"
+        }).toString();
+        const response = await fetch(url, { signal: AbortSignal.timeout(20000) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const { full } = await response.json();
+        if (!Array.isArray(full?.host_version) || !full.host_version.length) {
+            throw new Error("manifest has no host_version");
+        }
+        console.log(full.host_version.join("."));
+    ' 2>/dev/null
+}
+
 # ---------------------------------------------------------------- prerequisites
 command -v node >/dev/null 2>&1 || die "Node.js 24 or newer is required but 'node' was not found."
 NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
@@ -73,18 +95,47 @@ NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
 
 mkdir -p "$WORK" "$OUTPUT_ABS"
 
+# ------------------------------------------------------- resolve Phoenix version
+PHOENIX_VERSION=""
+CACHED_VERSION=$(cat "$PHOENIX_DIR/.phoenix-version" 2>/dev/null || true)
+
+if [ "$UPDATE" = 1 ]; then
+    log "Checking Discord's Phoenix manifest"
+    if ! PHOENIX_VERSION=$(latest_version); then
+        PHOENIX_VERSION=""
+        sleep 2
+        if ! PHOENIX_VERSION=$(latest_version); then
+            PHOENIX_VERSION=""
+            die "Could not query Discord's manifest. Re-run with UPDATE=0 to build from the cached tree."
+        fi
+    fi
+    log "Discord is serving Phoenix $PHOENIX_VERSION"
+fi
+[ -n "$PHOENIX_VERSION" ] || PHOENIX_VERSION=$CACHED_VERSION
+
 # ------------------------------------------------------------- 1. patch Phoenix
+NEED_PATCH=0
 if [ ! -f "$PHOENIX_DIR/bin/DiscordDevelopment" ]; then
+    NEED_PATCH=1
+elif [ -n "$PHOENIX_VERSION" ] && [ "$PHOENIX_VERSION" != "$CACHED_VERSION" ]; then
+    log "Cached tree is Phoenix ${CACHED_VERSION:-unknown}; $PHOENIX_VERSION is available"
+    NEED_PATCH=1
+fi
+
+if [ "$NEED_PATCH" = 1 ]; then
     log "Patching Discord Phoenix for linux/$PATCH_ARCH into $PHOENIX_DIR"
     # The patcher refuses to write into an existing directory, so clear a
-    # partial tree from a previous failed run.
+    # partial or outdated tree first.
     if [ -e "$PHOENIX_DIR" ]; then
         rm -rf "$PHOENIX_DIR"
     fi
     mkdir -p "$(dirname "$PHOENIX_DIR")"
     node scripts/patchDesktop.ts --platform linux --architecture "$PATCH_ARCH" --output "$PHOENIX_DIR"
+    if [ -n "$PHOENIX_VERSION" ]; then
+        printf '%s\n' "$PHOENIX_VERSION" >"$PHOENIX_DIR/.phoenix-version"
+    fi
 else
-    log "Using existing patched tree at $PHOENIX_DIR"
+    log "Using existing patched tree at $PHOENIX_DIR (Phoenix ${PHOENIX_VERSION:-unknown})"
 fi
 
 # ------------------------------------------------------------- 2. assemble AppDir
@@ -148,6 +199,9 @@ Categories=Network;InstantMessaging;
 Terminal=false
 StartupWMClass=DiscordDevelopment
 EOF
+    if [ -n "$PHOENIX_VERSION" ]; then
+        printf 'X-AppImage-Version=%s\n' "$PHOENIX_VERSION" >>"$APPDIR/com.discord.libdiscord.desktop"
+    fi
 
     icon=""
     for size in 512x512 256x256; do
@@ -210,8 +264,13 @@ find_appimagetool() {
 
 package_appdir() {
     find_appimagetool
-    artifact="$OUTPUT_ABS/Discord-Rust-$APPIMAGE_ARCH.AppImage"
-    rm -f "$artifact"
+    stable="$OUTPUT_ABS/Discord-Rust-$APPIMAGE_ARCH.AppImage"
+    if [ -n "$PHOENIX_VERSION" ]; then
+        artifact="$OUTPUT_ABS/Discord-Rust-$PHOENIX_VERSION-$APPIMAGE_ARCH.AppImage"
+    else
+        artifact=$stable
+    fi
+    rm -f "$artifact" "$stable"
     log "Packaging $artifact"
     if [ "$APPIMAGETOOL_IS_APPIMAGE" = 1 ] || [ ! -e /dev/fuse ]; then
         APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$APPIMAGE_ARCH" \
@@ -220,6 +279,10 @@ package_appdir() {
         ARCH="$APPIMAGE_ARCH" "$APPIMAGETOOL" --no-appstream "$APPDIR" "$artifact"
     fi
     [ -f "$artifact" ] || die "appimagetool did not produce $artifact"
+    if [ "$artifact" != "$stable" ]; then
+        # Keep the version-independent name as a hardlink (no extra space).
+        ln -f "$artifact" "$stable" 2>/dev/null || cp -f "$artifact" "$stable"
+    fi
 }
 
 if [ "$BUNDLE" = 1 ]; then
@@ -253,15 +316,21 @@ if [ "$BUNDLE" = 0 ]; then
 fi
 
 # ------------------------------------------------------------- report
-ARTIFACT="$OUTPUT_ABS/Discord-Rust-$APPIMAGE_ARCH.AppImage"
+STABLE="$OUTPUT_ABS/Discord-Rust-$APPIMAGE_ARCH.AppImage"
+if [ -n "$PHOENIX_VERSION" ]; then
+    ARTIFACT="$OUTPUT_ABS/Discord-Rust-$PHOENIX_VERSION-$APPIMAGE_ARCH.AppImage"
+    printf '%s\n' "$PHOENIX_VERSION" >"$OUTPUT_ABS/VERSION"
+else
+    ARTIFACT=$STABLE
+fi
 [ -f "$ARTIFACT" ] || die "build did not produce an AppImage"
 
 if [ "$KEEP_WORK" != 1 ]; then
     rm -rf "$WORK"
 fi
 
-log "Built $ARTIFACT"
-ls -lh "$ARTIFACT"
+log "Built $ARTIFACT (Phoenix ${PHOENIX_VERSION:-unknown})"
+ls -lh "$ARTIFACT" "$STABLE"
 if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$ARTIFACT"
 fi
