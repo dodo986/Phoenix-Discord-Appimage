@@ -31,7 +31,8 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --needed --noconfirm \
-            nodejs npm curl xz zstd squashfs-tools patchelf fuse2
+            nodejs npm curl xz zstd squashfs-tools patchelf fuse2 \
+            alsa-lib libxkbcommon libxkbcommon-x11 libpulse
           node --version
 
       - name: Build
@@ -41,6 +42,13 @@ jobs:
         run: |
           chmod +x ./build.sh ./get-dependencies.sh
           ./build.sh
+
+      - name: Verify bundled libraries
+        run: |
+          ./dist/Discord-Rust-${{ matrix.arch }}.AppImage \
+            --appimage-extract 'lib/libasound.so.2' >/dev/null
+          test -e squashfs-root/lib/libasound.so.2
+          echo "Bundled libraries are present."
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
