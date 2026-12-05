@@ -1,5 +1,5 @@
 {
-    "name": "discord-rust-appimage",
+    "name": "phoenix-discord-appimage",
     "private": true,
     "type": "module",
     "scripts": {
