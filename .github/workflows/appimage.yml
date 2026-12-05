@@ -1,0 +1,68 @@
+name: Build AppImage
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build AppImage (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    container: ghcr.io/pkgforge-dev/archlinux:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+          # Uncomment to also build for ARM64 (requires an arm runner).
+          # - arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          pacman -Syu --needed --noconfirm \
+            nodejs npm curl xz zstd squashfs-tools patchelf fuse2
+          node --version
+
+      - name: Build
+        env:
+          ARCH: ${{ matrix.arch }}
+          BUNDLE: "1"
+        run: |
+          chmod +x ./build.sh ./get-dependencies.sh
+          ./build.sh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Discord-Rust-${{ matrix.arch }}
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [build]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Discord-Rust-*
+          merge-multiple: true
+          path: dist
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Discord Rust AppImage build ${{ github.run_number }}
+          files: dist/*.AppImage
+          generate_release_notes: true

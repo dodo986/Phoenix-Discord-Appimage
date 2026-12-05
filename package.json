@@ -1,0 +1,8 @@
+{
+    "name": "discord-rust-appimage",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "patch": "node scripts/patchDesktop.ts"
+    }
+}
