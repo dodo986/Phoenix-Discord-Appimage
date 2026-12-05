@@ -74,8 +74,10 @@ Run `./get-dependencies.sh` to check the toolchain (on Arch, add `--install`).
 ## Staying current
 
 Each build asks Discord which Phoenix version it is serving and rebuilds
-automatically when that version changes. A scheduled GitHub Actions workflow does
-the same every day, so the releases track the current client.
+automatically when that version changes. A GitHub Actions workflow runs daily,
+but the scheduled run only checks the current Phoenix version: it builds and
+releases only when that version has no `phoenix-<version>` release yet. Pushes to
+`main` and manual runs always build, since the code itself may have changed.
 
 ## Good to know
 

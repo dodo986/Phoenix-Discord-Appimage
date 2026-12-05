@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    # Rebuild daily so a new Phoenix release is picked up automatically.
+    # Check daily; only rebuild when Discord serves a new Phoenix version.
     - cron: "0 7 * * *"
 
 concurrency:
@@ -14,8 +14,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check:
+    name: Check Phoenix version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      should_build: ${{ steps.decide.outputs.should_build }}
+    steps:
+      - name: Query current Phoenix version
+        id: version
+        run: |
+          version=$(curl -fsS --max-time 20 \
+            'https://updates.discord.com/distributions/phoenix/manifests/latest?platform=linux&arch=x64&channel=development' \
+            | jq -r '.full.host_version | join(".")' 2>/dev/null || true)
+          if [ "$version" = "null" ]; then
+            version=""
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Detected Phoenix version: ${version:-<unknown>}"
+
+      - name: Decide whether to build
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "Reason: ${{ github.event_name }} run - always build."
+          elif [ -n "$VERSION" ] && gh release view "phoenix-$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            echo "Reason: release phoenix-$VERSION already exists - skipping build."
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "Reason: no matching release for the current version - building."
+          fi
+
   build:
     name: Build AppImage (${{ matrix.arch }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     container: ghcr.io/pkgforge-dev/archlinux:latest
     strategy:
@@ -58,8 +96,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [build]
+    needs: [check, build]
+    if: needs.check.outputs.should_build == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -73,8 +111,11 @@ jobs:
       - name: Read Phoenix version
         id: phoenix
         run: |
-          if [ -s dist/VERSION ]; then
+          version="${{ needs.check.outputs.version }}"
+          if [ -z "$version" ] && [ -s dist/VERSION ]; then
             version=$(cat dist/VERSION)
+          fi
+          if [ -n "$version" ]; then
             echo "version=$version" >> "$GITHUB_OUTPUT"
             echo "tag=phoenix-$version" >> "$GITHUB_OUTPUT"
           else
